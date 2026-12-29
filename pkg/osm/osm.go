@@ -30,14 +30,12 @@ import (
 	osconst "kmodules.xyz/constants/openstack"
 	api "kmodules.xyz/objectstore-api/api/v1"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/aws/credentials"
-	"github.com/aws/aws-sdk-go/aws/credentials/stscreds"
-	"github.com/aws/aws-sdk-go/aws/ec2metadata"
-	"github.com/aws/aws-sdk-go/aws/session"
-	_s3 "github.com/aws/aws-sdk-go/service/s3"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/credentials/stscreds"
+	_s3 "github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/pkg/errors"
-	"gomodules.xyz/pointer"
 	"gomodules.xyz/stow"
 	"gomodules.xyz/stow/azure"
 	gcs "gomodules.xyz/stow/google"
@@ -192,46 +190,38 @@ func NewOSMContext(client kubernetes.Interface, spec api.Backend, namespace stri
 		}
 		if spec.S3.Endpoint == "" || strings.HasSuffix(spec.S3.Endpoint, ".amazonaws.com") {
 			// Using s3 and not s3-compatible service like minio or rook, etc. Now, find region
-			var sess *session.Session
-			var err error
-			if nc.Config[s3.ConfigAuthType] == "iam" {
-				// The aws sdk does not currently support automatically setting the region based on an instances placement.
-				// This automatically sets region based on ec2 instance metadata when running on EC2.
-				// ref: https://docs.aws.amazon.com/sdk-for-javascript/v2/developer-guide/setting-region.html#setting-region-order-of-precedence
-				var c aws.Config
-				if s, e := session.NewSession(); e == nil {
-					if region, e := ec2metadata.New(s).Region(); e == nil {
-						c.WithRegion(region)
-					}
-				}
-				sess, err = session.NewSessionWithOptions(session.Options{
-					Config: c,
-					// Support MFA when authing using assumed roles.
-					SharedConfigState:       session.SharedConfigEnable,
-					AssumeRoleTokenProvider: stscreds.StdinTokenProvider,
-				})
-			} else {
-				sess, err = session.NewSessionWithOptions(session.Options{
-					Config: aws.Config{
-						Credentials: credentials.NewStaticCredentials(string(keyID), string(key), ""),
-						Region:      aws.String("us-east-1"),
-					},
-					// Support MFA when authing using assumed roles.
-					SharedConfigState:       session.SharedConfigEnable,
-					AssumeRoleTokenProvider: stscreds.StdinTokenProvider,
-				})
+			ctx := context.TODO()
+			loadOptions := []func(*awsconfig.LoadOptions) error{
+				// Support MFA when authing using assumed roles.
+				awsconfig.WithAssumeRoleCredentialOptions(func(o *stscreds.AssumeRoleOptions) {
+					o.TokenProvider = stscreds.StdinTokenProvider
+				}),
 			}
+			if nc.Config[s3.ConfigAuthType] == "iam" {
+				// Automatically set region based on ec2 instance metadata when running on EC2,
+				// if it is not configured via env vars or shared config.
+				loadOptions = append(loadOptions, awsconfig.WithEC2IMDSRegion())
+			} else {
+				loadOptions = append(loadOptions,
+					awsconfig.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(string(keyID), string(key), "")),
+					awsconfig.WithRegion("us-east-1"),
+				)
+			}
+			cfg, err := awsconfig.LoadDefaultConfig(ctx, loadOptions...)
 			if err != nil {
 				return nil, err
 			}
-			svc := _s3.New(sess)
-			out, err := svc.GetBucketLocation(&_s3.GetBucketLocationInput{
-				Bucket: pointer.StringP(spec.S3.Bucket),
+			if cfg.Region == "" {
+				cfg.Region = "us-east-1"
+			}
+			svc := _s3.NewFromConfig(cfg)
+			out, err := svc.GetBucketLocation(ctx, &_s3.GetBucketLocationInput{
+				Bucket: aws.String(spec.S3.Bucket),
 			})
 			if err != nil {
 				return nil, err
 			}
-			nc.Config[s3.ConfigRegion] = stringz.Val(pointer.String(out.LocationConstraint), "us-east-1")
+			nc.Config[s3.ConfigRegion] = stringz.Val(string(out.LocationConstraint), "us-east-1")
 		} else {
 			nc.Config[s3.ConfigEndpoint] = spec.S3.Endpoint
 			u, err := url.Parse(spec.S3.Endpoint)

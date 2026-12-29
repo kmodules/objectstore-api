@@ -4,13 +4,12 @@ package s3
 
 import (
 	"context"
-	"fmt"
-	awsmiddleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
-	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
 
 // Completes a multipart upload by assembling previously uploaded parts.
@@ -131,6 +130,10 @@ import (
 //
 // [ListMultipartUploads]
 //
+// You must URL encode any signed header values that contain spaces. For example,
+// if your header value is my file.txt , containing two spaces after my , you must
+// URL encode this value to my%20%20file.txt .
+//
 // [Uploading Objects Using Multipart Upload]: https://docs.aws.amazon.com/AmazonS3/latest/dev/uploadobjusingmpu.html
 // [Amazon S3 Error Best Practices]: https://docs.aws.amazon.com/AmazonS3/latest/dev/ErrorBestPractices.html
 // [Concepts for directory buckets in Local Zones]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-lzs-for-directory-buckets.html
@@ -173,17 +176,18 @@ type CompleteMultipartUploadInput struct {
 	// amzn-s3-demo-bucket--usw2-az1--x-s3 ). For information about bucket naming
 	// restrictions, see [Directory bucket naming rules]in the Amazon S3 User Guide.
 	//
-	// Access points - When you use this action with an access point, you must provide
-	// the alias of the access point in place of the bucket name or specify the access
-	// point ARN. When using the access point ARN, you must direct requests to the
-	// access point hostname. The access point hostname takes the form
+	// Access points - When you use this action with an access point for general
+	// purpose buckets, you must provide the alias of the access point in place of the
+	// bucket name or specify the access point ARN. When you use this action with an
+	// access point for directory buckets, you must provide the access point name in
+	// place of the bucket name. When using the access point ARN, you must direct
+	// requests to the access point hostname. The access point hostname takes the form
 	// AccessPointName-AccountId.s3-accesspoint.Region.amazonaws.com. When using this
 	// action with an access point through the Amazon Web Services SDKs, you provide
 	// the access point ARN in place of the bucket name. For more information about
 	// access point ARNs, see [Using access points]in the Amazon S3 User Guide.
 	//
-	// Access points and Object Lambda access points are not supported by directory
-	// buckets.
+	// Object Lambda access points are not supported by directory buckets.
 	//
 	// S3 on Outposts - When you use this action with S3 on Outposts, you must direct
 	// requests to the S3 on Outposts hostname. The S3 on Outposts hostname takes the
@@ -235,6 +239,13 @@ type CompleteMultipartUploadInput struct {
 
 	// This header can be used as a data integrity check to verify that the data
 	// received is the same data that was originally sent. This header specifies the
+	// Base64 encoded, 128-bit MD5 digest of the object. For more information, see [Checking object integrity in the Amazon S3 User Guide].
+	//
+	// [Checking object integrity in the Amazon S3 User Guide]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html
+	ChecksumMD5 *string
+
+	// This header can be used as a data integrity check to verify that the data
+	// received is the same data that was originally sent. This header specifies the
 	// Base64 encoded, 160-bit SHA1 digest of the object. For more information, see [Checking object integrity]
 	// in the Amazon S3 User Guide.
 	//
@@ -249,6 +260,13 @@ type CompleteMultipartUploadInput struct {
 	// [Checking object integrity]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html
 	ChecksumSHA256 *string
 
+	// This header can be used as a data integrity check to verify that the data
+	// received is the same data that was originally sent. This header specifies the
+	// Base64 encoded, 512-bit SHA512 digest of the object. For more information, see [Checking object integrity in the Amazon S3 User Guide].
+	//
+	// [Checking object integrity in the Amazon S3 User Guide]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html
+	ChecksumSHA512 *string
+
 	// This header specifies the checksum type of the object, which determines how
 	// part-level checksums are combined to create an object-level checksum for
 	// multipart objects. You can use this header as a data integrity check to verify
@@ -258,6 +276,30 @@ type CompleteMultipartUploadInput struct {
 	// error. For more information, see Checking object integrity in the Amazon S3 User
 	// Guide.
 	ChecksumType types.ChecksumType
+
+	// This header can be used as a data integrity check to verify that the data
+	// received is the same data that was originally sent. This header specifies the
+	// Base64 encoded, 128-bit XXHASH128 checksum of the object. For more information,
+	// see [Checking object integrity in the Amazon S3 User Guide].
+	//
+	// [Checking object integrity in the Amazon S3 User Guide]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html
+	ChecksumXXHASH128 *string
+
+	// This header can be used as a data integrity check to verify that the data
+	// received is the same data that was originally sent. This header specifies the
+	// Base64 encoded, 64-bit XXHASH3 checksum of the object. For more information,
+	// see [Checking object integrity in the Amazon S3 User Guide].
+	//
+	// [Checking object integrity in the Amazon S3 User Guide]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html
+	ChecksumXXHASH3 *string
+
+	// This header can be used as a data integrity check to verify that the data
+	// received is the same data that was originally sent. This header specifies the
+	// Base64 encoded, 64-bit XXHASH64 checksum of the object. For more information,
+	// see [Checking object integrity in the Amazon S3 User Guide].
+	//
+	// [Checking object integrity in the Amazon S3 User Guide]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html
+	ChecksumXXHASH64 *string
 
 	// The account ID of the expected bucket owner. If the account ID that you provide
 	// does not match the actual owner of the bucket, the request fails with the HTTP
@@ -309,9 +351,8 @@ type CompleteMultipartUploadInput struct {
 	// Confirms that the requester knows that they will be charged for the request.
 	// Bucket owners need not specify this parameter in their requests. If either the
 	// source or destination S3 bucket has Requester Pays enabled, the requester will
-	// pay for corresponding charges to copy the object. For information about
-	// downloading objects from Requester Pays buckets, see [Downloading Objects in Requester Pays Buckets]in the Amazon S3 User
-	// Guide.
+	// pay for the corresponding charges. For information about downloading objects
+	// from Requester Pays buckets, see [Downloading Objects in Requester Pays Buckets]in the Amazon S3 User Guide.
 	//
 	// This functionality is not supported for directory buckets.
 	//
@@ -349,6 +390,82 @@ type CompleteMultipartUploadInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *CompleteMultipartUploadInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.CompleteMultipartUploadRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *CompleteMultipartUploadInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ChecksumCRC32 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_ChecksumCRC32, *v.ChecksumCRC32)
+	}
+	if v.ChecksumCRC32C != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_ChecksumCRC32C, *v.ChecksumCRC32C)
+	}
+	if v.ChecksumCRC64NVME != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_ChecksumCRC64NVME, *v.ChecksumCRC64NVME)
+	}
+	if v.ChecksumMD5 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_ChecksumMD5, *v.ChecksumMD5)
+	}
+	if v.ChecksumSHA1 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_ChecksumSHA1, *v.ChecksumSHA1)
+	}
+	if v.ChecksumSHA256 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_ChecksumSHA256, *v.ChecksumSHA256)
+	}
+	if v.ChecksumSHA512 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_ChecksumSHA512, *v.ChecksumSHA512)
+	}
+	if v.ChecksumType != "" {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_ChecksumType, string(v.ChecksumType))
+	}
+	if v.ChecksumXXHASH128 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_ChecksumXXHASH128, *v.ChecksumXXHASH128)
+	}
+	if v.ChecksumXXHASH3 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_ChecksumXXHASH3, *v.ChecksumXXHASH3)
+	}
+	if v.ChecksumXXHASH64 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_ChecksumXXHASH64, *v.ChecksumXXHASH64)
+	}
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.IfMatch != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_IfMatch, *v.IfMatch)
+	}
+	if v.IfNoneMatch != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_IfNoneMatch, *v.IfNoneMatch)
+	}
+	if v.Key != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_Key, *v.Key)
+	}
+	if v.MpuObjectSize != nil {
+		s.WriteInt64(schemas.CompleteMultipartUploadRequest_MpuObjectSize, *v.MpuObjectSize)
+	}
+	if v.MultipartUpload != nil {
+		s.WriteStruct(schemas.CompleteMultipartUploadRequest_MultipartUpload)
+		v.MultipartUpload.SerializeMembers(s)
+		s.CloseStruct()
+	}
+	if v.RequestPayer != "" {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_RequestPayer, string(v.RequestPayer))
+	}
+	if v.SSECustomerAlgorithm != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_SSECustomerAlgorithm, *v.SSECustomerAlgorithm)
+	}
+	if v.SSECustomerKey != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_SSECustomerKey, *v.SSECustomerKey)
+	}
+	if v.SSECustomerKeyMD5 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_SSECustomerKeyMD5, *v.SSECustomerKeyMD5)
+	}
+	if v.UploadId != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_UploadId, *v.UploadId)
+	}
+}
 func (in *CompleteMultipartUploadInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -369,7 +486,7 @@ type CompleteMultipartUploadOutput struct {
 	BucketKeyEnabled *bool
 
 	// The Base64 encoded, 32-bit CRC32 checksum of the object. This checksum is only
-	// be present if the checksum was uploaded with the object. When you use an API
+	// present if the checksum was uploaded with the object. When you use an API
 	// operation on an object that was uploaded using multipart uploads, this value may
 	// not be a direct checksum value of the full object. Instead, it's a calculation
 	// based on the checksum values of each individual part. For more information about
@@ -398,8 +515,14 @@ type CompleteMultipartUploadOutput struct {
 	// [Checking object integrity in the Amazon S3 User Guide]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html
 	ChecksumCRC64NVME *string
 
-	// The Base64 encoded, 160-bit SHA1 digest of the object. This will only be
-	// present if the object was uploaded with the object. When you use the API
+	// The Base64 encoded, 128-bit MD5 digest of the object. For more information, see [Checking object integrity in the Amazon S3 User Guide]
+	// .
+	//
+	// [Checking object integrity in the Amazon S3 User Guide]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html
+	ChecksumMD5 *string
+
+	// The Base64 encoded, 160-bit SHA1 digest of the object. This checksum is only
+	// present if the checksum was uploaded with the object. When you use the API
 	// operation on an object that was uploaded using multipart uploads, this value may
 	// not be a direct checksum value of the full object. Instead, it's a calculation
 	// based on the checksum values of each individual part. For more information about
@@ -409,8 +532,8 @@ type CompleteMultipartUploadOutput struct {
 	// [Checking object integrity]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html#large-object-checksums
 	ChecksumSHA1 *string
 
-	// The Base64 encoded, 256-bit SHA256 digest of the object. This will only be
-	// present if the object was uploaded with the object. When you use an API
+	// The Base64 encoded, 256-bit SHA256 digest of the object. This checksum is only
+	// present if the checksum was uploaded with the object. When you use an API
 	// operation on an object that was uploaded using multipart uploads, this value may
 	// not be a direct checksum value of the full object. Instead, it's a calculation
 	// based on the checksum values of each individual part. For more information about
@@ -420,6 +543,12 @@ type CompleteMultipartUploadOutput struct {
 	// [Checking object integrity]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html#large-object-checksums
 	ChecksumSHA256 *string
 
+	// The Base64 encoded, 512-bit SHA512 digest of the object. For more information,
+	// see [Checking object integrity in the Amazon S3 User Guide].
+	//
+	// [Checking object integrity in the Amazon S3 User Guide]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html
+	ChecksumSHA512 *string
+
 	// The checksum type, which determines how part-level checksums are combined to
 	// create an object-level checksum for multipart objects. You can use this header
 	// as a data integrity check to verify that the checksum type that is received is
@@ -428,6 +557,24 @@ type CompleteMultipartUploadOutput struct {
 	//
 	// [Checking object integrity in the Amazon S3 User Guide]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html
 	ChecksumType types.ChecksumType
+
+	// The Base64 encoded, 128-bit XXHASH128 checksum of the object. For more
+	// information, see [Checking object integrity in the Amazon S3 User Guide].
+	//
+	// [Checking object integrity in the Amazon S3 User Guide]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html
+	ChecksumXXHASH128 *string
+
+	// The Base64 encoded, 64-bit XXHASH3 checksum of the object. For more
+	// information, see [Checking object integrity in the Amazon S3 User Guide].
+	//
+	// [Checking object integrity in the Amazon S3 User Guide]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html
+	ChecksumXXHASH3 *string
+
+	// The Base64 encoded, 64-bit XXHASH64 checksum of the object. For more
+	// information, see [Checking object integrity in the Amazon S3 User Guide].
+	//
+	// [Checking object integrity in the Amazon S3 User Guide]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html
+	ChecksumXXHASH64 *string
 
 	// Entity tag that identifies the newly created object's data. Objects with
 	// different object data will have different entity tags. The entity tag is an
@@ -453,16 +600,21 @@ type CompleteMultipartUploadOutput struct {
 	Location *string
 
 	// If present, indicates that the requester was successfully charged for the
-	// request.
+	// request. For more information, see [Using Requester Pays buckets for storage transfers and usage]in the Amazon Simple Storage Service user
+	// guide.
 	//
 	// This functionality is not supported for directory buckets.
+	//
+	// [Using Requester Pays buckets for storage transfers and usage]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/RequesterPaysBuckets.html
 	RequestCharged types.RequestCharged
 
 	// If present, indicates the ID of the KMS key that was used for object encryption.
 	SSEKMSKeyId *string
 
-	// The server-side encryption algorithm used when storing this object in Amazon S3
-	// (for example, AES256 , aws:kms ).
+	// The server-side encryption algorithm used when storing this object in Amazon S3.
+	//
+	// When accessing data stored in Amazon FSx file systems using S3 access points,
+	// the only valid server side encryption option is aws:fsx .
 	ServerSideEncryption types.ServerSideEncryption
 
 	// Version ID of the newly created object, in case the bucket has versioning
@@ -477,71 +629,177 @@ type CompleteMultipartUploadOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *CompleteMultipartUploadOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.CompleteMultipartUploadOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *CompleteMultipartUploadOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.Bucket != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_Bucket, *v.Bucket)
+	}
+	if v.BucketKeyEnabled != nil {
+		s.WriteBool(schemas.CompleteMultipartUploadOutput_BucketKeyEnabled, *v.BucketKeyEnabled)
+	}
+	if v.ChecksumCRC32 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_ChecksumCRC32, *v.ChecksumCRC32)
+	}
+	if v.ChecksumCRC32C != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_ChecksumCRC32C, *v.ChecksumCRC32C)
+	}
+	if v.ChecksumCRC64NVME != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_ChecksumCRC64NVME, *v.ChecksumCRC64NVME)
+	}
+	if v.ChecksumMD5 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_ChecksumMD5, *v.ChecksumMD5)
+	}
+	if v.ChecksumSHA1 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_ChecksumSHA1, *v.ChecksumSHA1)
+	}
+	if v.ChecksumSHA256 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_ChecksumSHA256, *v.ChecksumSHA256)
+	}
+	if v.ChecksumSHA512 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_ChecksumSHA512, *v.ChecksumSHA512)
+	}
+	if v.ChecksumType != "" {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_ChecksumType, string(v.ChecksumType))
+	}
+	if v.ChecksumXXHASH128 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_ChecksumXXHASH128, *v.ChecksumXXHASH128)
+	}
+	if v.ChecksumXXHASH3 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_ChecksumXXHASH3, *v.ChecksumXXHASH3)
+	}
+	if v.ChecksumXXHASH64 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_ChecksumXXHASH64, *v.ChecksumXXHASH64)
+	}
+	if v.ETag != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_ETag, *v.ETag)
+	}
+	if v.Expiration != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_Expiration, *v.Expiration)
+	}
+	if v.Key != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_Key, *v.Key)
+	}
+	if v.Location != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_Location, *v.Location)
+	}
+	if v.RequestCharged != "" {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_RequestCharged, string(v.RequestCharged))
+	}
+	if v.SSEKMSKeyId != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_SSEKMSKeyId, *v.SSEKMSKeyId)
+	}
+	if v.ServerSideEncryption != "" {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_ServerSideEncryption, string(v.ServerSideEncryption))
+	}
+	if v.VersionId != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_VersionId, *v.VersionId)
+	}
+}
+func (v *CompleteMultipartUploadOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.CompleteMultipartUploadOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.CompleteMultipartUploadOutput_Bucket:
+			v.Bucket = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_Bucket, v.Bucket)
+		case schemas.CompleteMultipartUploadOutput_BucketKeyEnabled:
+			v.BucketKeyEnabled = new(bool)
+			return d.ReadBool(schemas.CompleteMultipartUploadOutput_BucketKeyEnabled, v.BucketKeyEnabled)
+		case schemas.CompleteMultipartUploadOutput_ChecksumCRC32:
+			v.ChecksumCRC32 = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_ChecksumCRC32, v.ChecksumCRC32)
+		case schemas.CompleteMultipartUploadOutput_ChecksumCRC32C:
+			v.ChecksumCRC32C = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_ChecksumCRC32C, v.ChecksumCRC32C)
+		case schemas.CompleteMultipartUploadOutput_ChecksumCRC64NVME:
+			v.ChecksumCRC64NVME = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_ChecksumCRC64NVME, v.ChecksumCRC64NVME)
+		case schemas.CompleteMultipartUploadOutput_ChecksumMD5:
+			v.ChecksumMD5 = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_ChecksumMD5, v.ChecksumMD5)
+		case schemas.CompleteMultipartUploadOutput_ChecksumSHA1:
+			v.ChecksumSHA1 = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_ChecksumSHA1, v.ChecksumSHA1)
+		case schemas.CompleteMultipartUploadOutput_ChecksumSHA256:
+			v.ChecksumSHA256 = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_ChecksumSHA256, v.ChecksumSHA256)
+		case schemas.CompleteMultipartUploadOutput_ChecksumSHA512:
+			v.ChecksumSHA512 = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_ChecksumSHA512, v.ChecksumSHA512)
+		case schemas.CompleteMultipartUploadOutput_ChecksumType:
+			var ev string
+			if err := d.ReadString(schemas.CompleteMultipartUploadOutput_ChecksumType, &ev); err != nil {
+				return err
+			}
+			v.ChecksumType = types.ChecksumType(ev)
+			return nil
+		case schemas.CompleteMultipartUploadOutput_ChecksumXXHASH128:
+			v.ChecksumXXHASH128 = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_ChecksumXXHASH128, v.ChecksumXXHASH128)
+		case schemas.CompleteMultipartUploadOutput_ChecksumXXHASH3:
+			v.ChecksumXXHASH3 = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_ChecksumXXHASH3, v.ChecksumXXHASH3)
+		case schemas.CompleteMultipartUploadOutput_ChecksumXXHASH64:
+			v.ChecksumXXHASH64 = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_ChecksumXXHASH64, v.ChecksumXXHASH64)
+		case schemas.CompleteMultipartUploadOutput_ETag:
+			v.ETag = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_ETag, v.ETag)
+		case schemas.CompleteMultipartUploadOutput_Expiration:
+			v.Expiration = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_Expiration, v.Expiration)
+		case schemas.CompleteMultipartUploadOutput_Key:
+			v.Key = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_Key, v.Key)
+		case schemas.CompleteMultipartUploadOutput_Location:
+			v.Location = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_Location, v.Location)
+		case schemas.CompleteMultipartUploadOutput_RequestCharged:
+			var ev string
+			if err := d.ReadString(schemas.CompleteMultipartUploadOutput_RequestCharged, &ev); err != nil {
+				return err
+			}
+			v.RequestCharged = types.RequestCharged(ev)
+			return nil
+		case schemas.CompleteMultipartUploadOutput_SSEKMSKeyId:
+			v.SSEKMSKeyId = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_SSEKMSKeyId, v.SSEKMSKeyId)
+		case schemas.CompleteMultipartUploadOutput_ServerSideEncryption:
+			var ev string
+			if err := d.ReadString(schemas.CompleteMultipartUploadOutput_ServerSideEncryption, &ev); err != nil {
+				return err
+			}
+			v.ServerSideEncryption = types.ServerSideEncryption(ev)
+			return nil
+		case schemas.CompleteMultipartUploadOutput_VersionId:
+			v.VersionId = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_VersionId, v.VersionId)
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationCompleteMultipartUploadMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	if err := stack.Serialize.Add(&setOperationInputMiddleware{}, middleware.After); err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.CompleteMultipartUpload, schemas.CompleteMultipartUploadRequest, schemas.CompleteMultipartUploadOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Serialize.Add(&awsRestxml_serializeOpCompleteMultipartUpload{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.CompleteMultipartUpload, schemas.CompleteMultipartUploadRequest, schemas.CompleteMultipartUploadOutput), output: &CompleteMultipartUploadOutput{}}, middleware.After); err != nil {
 		return err
-	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpCompleteMultipartUpload{}, middleware.After)
-	if err != nil {
-		return err
-	}
-	if err := addProtocolFinalizerMiddlewares(stack, options, "CompleteMultipartUpload"); err != nil {
-		return fmt.Errorf("add protocol finalizers: %v", err)
 	}
 
-	if err = addlegacyEndpointContextSetter(stack, options); err != nil {
-		return err
-	}
-	if err = addSetLoggerMiddleware(stack, options); err != nil {
-		return err
-	}
-	if err = addClientRequestID(stack); err != nil {
-		return err
-	}
-	if err = addComputeContentLength(stack); err != nil {
-		return err
-	}
 	if err = addResolveEndpointMiddleware(stack, options); err != nil {
 		return err
 	}
 	if err = addComputePayloadSHA256(stack); err != nil {
 		return err
 	}
-	if err = addRetry(stack, options); err != nil {
-		return err
-	}
-	if err = addRawResponseToMetadata(stack); err != nil {
-		return err
-	}
-	if err = addRecordResponseTiming(stack); err != nil {
-		return err
-	}
-	if err = addSpanRetryLoop(stack, options); err != nil {
-		return err
-	}
-	if err = addClientUserAgent(stack, options); err != nil {
-		return err
-	}
-	if err = smithyhttp.AddErrorCloseResponseBodyMiddleware(stack); err != nil {
-		return err
-	}
-	if err = smithyhttp.AddCloseResponseBodyMiddleware(stack); err != nil {
-		return err
-	}
-	if err = addSetLegacyContextSigningOptionsMiddleware(stack); err != nil {
+	if err = addRecordResponseTiming(stack, options); err != nil {
 		return err
 	}
 	if err = addPutBucketContextMiddleware(stack); err != nil {
-		return err
-	}
-	if err = addTimeOffsetBuild(stack, c); err != nil {
-		return err
-	}
-	if err = addUserAgentRetryMode(stack, options); err != nil {
 		return err
 	}
 	if err = addIsExpressUserAgent(stack); err != nil {
@@ -553,13 +811,7 @@ func (c *Client) addOperationCompleteMultipartUploadMiddlewares(stack *middlewar
 	if err = addOpCompleteMultipartUploadValidationMiddleware(stack); err != nil {
 		return err
 	}
-	if err = stack.Initialize.Add(newServiceMetadataMiddleware_opCompleteMultipartUpload(options.Region), middleware.Before); err != nil {
-		return err
-	}
 	if err = addMetadataRetrieverMiddleware(stack); err != nil {
-		return err
-	}
-	if err = addRecursionDetection(stack); err != nil {
 		return err
 	}
 	if err = addCompleteMultipartUploadUpdateEndpoint(stack, options); err != nil {
@@ -577,6 +829,9 @@ func (c *Client) addOperationCompleteMultipartUploadMiddlewares(stack *middlewar
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
 		return err
 	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
+		return err
+	}
 	if err = addRequestResponseLogging(stack, options); err != nil {
 		return err
 	}
@@ -586,16 +841,7 @@ func (c *Client) addOperationCompleteMultipartUploadMiddlewares(stack *middlewar
 	if err = addSerializeImmutableHostnameBucketMiddleware(stack, options); err != nil {
 		return err
 	}
-	if err = addSpanInitializeStart(stack); err != nil {
-		return err
-	}
-	if err = addSpanInitializeEnd(stack); err != nil {
-		return err
-	}
-	if err = addSpanBuildRequestStart(stack); err != nil {
-		return err
-	}
-	if err = addSpanBuildRequestEnd(stack); err != nil {
+	if err = addInterceptors(stack, options); err != nil {
 		return err
 	}
 	return nil
@@ -606,14 +852,6 @@ func (v *CompleteMultipartUploadInput) bucket() (string, bool) {
 		return "", false
 	}
 	return *v.Bucket, true
-}
-
-func newServiceMetadataMiddleware_opCompleteMultipartUpload(region string) *awsmiddleware.RegisterServiceMetadata {
-	return &awsmiddleware.RegisterServiceMetadata{
-		Region:        region,
-		ServiceID:     ServiceID,
-		OperationName: "CompleteMultipartUpload",
-	}
 }
 
 // getCompleteMultipartUploadBucketMember returns a pointer to string denoting a

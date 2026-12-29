@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ncw/swift"
+
 	"gomodules.xyz/stow"
 )
 

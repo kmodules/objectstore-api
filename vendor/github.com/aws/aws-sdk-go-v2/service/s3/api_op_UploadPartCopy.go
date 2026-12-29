@@ -4,14 +4,13 @@ package s3
 
 import (
 	"context"
-	"fmt"
-	awsmiddleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	"github.com/aws/smithy-go/ptr"
-	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"time"
 )
 
@@ -84,9 +83,11 @@ import (
 //
 //   - If the source object that you want to copy is in a directory bucket, you
 //     must have the s3express:CreateSession permission in the Action element of a
-//     policy to read the object. By default, the session is in the ReadWrite mode.
-//     If you want to restrict the access, you can explicitly set the
-//     s3express:SessionMode condition key to ReadOnly on the copy source bucket.
+//     policy to read the object. If no session mode is specified, the session will be
+//     created with the maximum allowable privilege, attempting ReadWrite first, then
+//     ReadOnly if ReadWrite is not permitted. If you want to explicitly restrict the
+//     access to be read-only, you can set the s3express:SessionMode condition key to
+//     ReadOnly on the copy source bucket.
 //
 //   - If the copy destination is a directory bucket, you must have the
 //     s3express:CreateSession permission in the Action element of a policy to write
@@ -101,15 +102,20 @@ import (
 // For example policies, see [Example bucket policies for S3 Express One Zone]and [Amazon Web Services Identity and Access Management (IAM) identity-based policies for S3 Express One Zone]in the Amazon S3 User Guide.
 //
 // Encryption
-//
 //   - General purpose buckets - For information about using server-side
 //     encryption with customer-provided encryption keys with the UploadPartCopy
 //     operation, see [CopyObject]and [UploadPart].
 //
-//   - Directory buckets - For directory buckets, there are only two supported
-//     options for server-side encryption: server-side encryption with Amazon S3
-//     managed keys (SSE-S3) ( AES256 ) and server-side encryption with KMS keys
-//     (SSE-KMS) ( aws:kms ). For more information, see [Protecting data with server-side encryption]in the Amazon S3 User Guide.
+// If you have server-side encryption with customer-provided keys (SSE-C) blocked
+//
+//	for your general purpose bucket, you will get an HTTP 403 Access Denied error
+//	when you specify the SSE-C request headers while writing new data to your
+//	bucket. For more information, see [Blocking or unblocking SSE-C for a general purpose bucket].
+//
+//	- Directory buckets - For directory buckets, there are only two supported
+//	options for server-side encryption: server-side encryption with Amazon S3
+//	managed keys (SSE-S3) ( AES256 ) and server-side encryption with KMS keys
+//	(SSE-KMS) ( aws:kms ). For more information, see [Protecting data with server-side encryption]in the Amazon S3 User Guide.
 //
 // For directory buckets, when you perform a CreateMultipartUpload operation and an
 //
@@ -157,6 +163,10 @@ import (
 //
 // [ListMultipartUploads]
 //
+// You must URL encode any signed header values that contain spaces. For example,
+// if your header value is my file.txt , containing two spaces after my , you must
+// URL encode this value to my%20%20file.txt .
+//
 // [Uploading Objects Using Multipart Upload]: https://docs.aws.amazon.com/AmazonS3/latest/dev/uploadobjusingmpu.html
 // [Concepts for directory buckets in Local Zones]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-lzs-for-directory-buckets.html
 // [ListParts]: https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListParts.html
@@ -173,11 +183,12 @@ import (
 // [REST Authentication]: https://docs.aws.amazon.com/AmazonS3/latest/dev/RESTAuthentication.html
 // [Example bucket policies for S3 Express One Zone]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-express-security-iam-example-bucket-policies.html
 // [Operations on Objects]: https://docs.aws.amazon.com/AmazonS3/latest/dev/ObjectOperations.html
-// [Protecting data with server-side encryption]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-express-serv-side-encryption.html
 // [ListMultipartUploads]: https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListMultipartUploads.html
 // [Regional and Zonal endpoints for directory buckets in Availability Zones]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/endpoint-directory-buckets-AZ.html
 //
+// [Blocking or unblocking SSE-C for a general purpose bucket]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/blocking-unblocking-s3-c-encryption-gpb.html
 // [UploadPartCopy]: https://docs.aws.amazon.com/AmazonS3/latest/API/API_UploadPartCopy.html
+// [Protecting data with server-side encryption]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-express-serv-side-encryption.html
 func (c *Client) UploadPartCopy(ctx context.Context, params *UploadPartCopyInput, optFns ...func(*Options)) (*UploadPartCopyOutput, error) {
 	if params == nil {
 		params = &UploadPartCopyInput{}
@@ -212,17 +223,18 @@ type UploadPartCopyInput struct {
 	// Region. Otherwise, you get an HTTP 400 Bad Request error with the error code
 	// InvalidRequest .
 	//
-	// Access points - When you use this action with an access point, you must provide
-	// the alias of the access point in place of the bucket name or specify the access
-	// point ARN. When using the access point ARN, you must direct requests to the
-	// access point hostname. The access point hostname takes the form
+	// Access points - When you use this action with an access point for general
+	// purpose buckets, you must provide the alias of the access point in place of the
+	// bucket name or specify the access point ARN. When you use this action with an
+	// access point for directory buckets, you must provide the access point name in
+	// place of the bucket name. When using the access point ARN, you must direct
+	// requests to the access point hostname. The access point hostname takes the form
 	// AccessPointName-AccountId.s3-accesspoint.Region.amazonaws.com. When using this
 	// action with an access point through the Amazon Web Services SDKs, you provide
 	// the access point ARN in place of the bucket name. For more information about
 	// access point ARNs, see [Using access points]in the Amazon S3 User Guide.
 	//
-	// Access points and Object Lambda access points are not supported by directory
-	// buckets.
+	// Object Lambda access points are not supported by directory buckets.
 	//
 	// S3 on Outposts - When you use this action with S3 on Outposts, you must direct
 	// requests to the S3 on Outposts hostname. The S3 on Outposts hostname takes the
@@ -403,9 +415,8 @@ type UploadPartCopyInput struct {
 	// Confirms that the requester knows that they will be charged for the request.
 	// Bucket owners need not specify this parameter in their requests. If either the
 	// source or destination S3 bucket has Requester Pays enabled, the requester will
-	// pay for corresponding charges to copy the object. For information about
-	// downloading objects from Requester Pays buckets, see [Downloading Objects in Requester Pays Buckets]in the Amazon S3 User
-	// Guide.
+	// pay for the corresponding charges. For information about downloading objects
+	// from Requester Pays buckets, see [Downloading Objects in Requester Pays Buckets]in the Amazon S3 User Guide.
 	//
 	// This functionality is not supported for directory buckets.
 	//
@@ -440,6 +451,68 @@ type UploadPartCopyInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *UploadPartCopyInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.UploadPartCopyRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *UploadPartCopyInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.CopySource != nil {
+		s.WriteString(schemas.UploadPartCopyRequest_CopySource, *v.CopySource)
+	}
+	if v.CopySourceIfMatch != nil {
+		s.WriteString(schemas.UploadPartCopyRequest_CopySourceIfMatch, *v.CopySourceIfMatch)
+	}
+	if v.CopySourceIfModifiedSince != nil {
+		s.WriteTime(schemas.UploadPartCopyRequest_CopySourceIfModifiedSince, *v.CopySourceIfModifiedSince)
+	}
+	if v.CopySourceIfNoneMatch != nil {
+		s.WriteString(schemas.UploadPartCopyRequest_CopySourceIfNoneMatch, *v.CopySourceIfNoneMatch)
+	}
+	if v.CopySourceIfUnmodifiedSince != nil {
+		s.WriteTime(schemas.UploadPartCopyRequest_CopySourceIfUnmodifiedSince, *v.CopySourceIfUnmodifiedSince)
+	}
+	if v.CopySourceRange != nil {
+		s.WriteString(schemas.UploadPartCopyRequest_CopySourceRange, *v.CopySourceRange)
+	}
+	if v.CopySourceSSECustomerAlgorithm != nil {
+		s.WriteString(schemas.UploadPartCopyRequest_CopySourceSSECustomerAlgorithm, *v.CopySourceSSECustomerAlgorithm)
+	}
+	if v.CopySourceSSECustomerKey != nil {
+		s.WriteString(schemas.UploadPartCopyRequest_CopySourceSSECustomerKey, *v.CopySourceSSECustomerKey)
+	}
+	if v.CopySourceSSECustomerKeyMD5 != nil {
+		s.WriteString(schemas.UploadPartCopyRequest_CopySourceSSECustomerKeyMD5, *v.CopySourceSSECustomerKeyMD5)
+	}
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.UploadPartCopyRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.ExpectedSourceBucketOwner != nil {
+		s.WriteString(schemas.UploadPartCopyRequest_ExpectedSourceBucketOwner, *v.ExpectedSourceBucketOwner)
+	}
+	if v.Key != nil {
+		s.WriteString(schemas.UploadPartCopyRequest_Key, *v.Key)
+	}
+	if v.PartNumber != nil {
+		s.WriteInt32(schemas.UploadPartCopyRequest_PartNumber, *v.PartNumber)
+	}
+	if v.RequestPayer != "" {
+		s.WriteString(schemas.UploadPartCopyRequest_RequestPayer, string(v.RequestPayer))
+	}
+	if v.SSECustomerAlgorithm != nil {
+		s.WriteString(schemas.UploadPartCopyRequest_SSECustomerAlgorithm, *v.SSECustomerAlgorithm)
+	}
+	if v.SSECustomerKey != nil {
+		s.WriteString(schemas.UploadPartCopyRequest_SSECustomerKey, *v.SSECustomerKey)
+	}
+	if v.SSECustomerKeyMD5 != nil {
+		s.WriteString(schemas.UploadPartCopyRequest_SSECustomerKeyMD5, *v.SSECustomerKeyMD5)
+	}
+	if v.UploadId != nil {
+		s.WriteString(schemas.UploadPartCopyRequest_UploadId, *v.UploadId)
+	}
+}
 func (in *UploadPartCopyInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -463,9 +536,12 @@ type UploadPartCopyOutput struct {
 	CopySourceVersionId *string
 
 	// If present, indicates that the requester was successfully charged for the
-	// request.
+	// request. For more information, see [Using Requester Pays buckets for storage transfers and usage]in the Amazon Simple Storage Service user
+	// guide.
 	//
 	// This functionality is not supported for directory buckets.
+	//
+	// [Using Requester Pays buckets for storage transfers and usage]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/RequesterPaysBuckets.html
 	RequestCharged types.RequestCharged
 
 	// If server-side encryption with a customer-provided encryption key was
@@ -486,8 +562,19 @@ type UploadPartCopyOutput struct {
 	SSEKMSKeyId *string
 
 	// The server-side encryption algorithm used when you store this object in Amazon
-	// S3 (for example, AES256 , aws:kms ).
+	// S3 or Amazon FSx.
+	//
+	// When accessing data stored in Amazon FSx file systems using S3 access points,
+	// the only valid server side encryption option is aws:fsx .
 	ServerSideEncryption types.ServerSideEncryption
+
+	// Version ID of the object.
+	//
+	// Returns the Version ID of the object for the copied part, if bucket versioning
+	// is enabled.
+	//
+	// This functionality is not supported for directory buckets.
+	VersionId *string
 
 	// Metadata pertaining to the operation's result.
 	ResultMetadata middleware.Metadata
@@ -495,71 +582,103 @@ type UploadPartCopyOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *UploadPartCopyOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.UploadPartCopyOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *UploadPartCopyOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.BucketKeyEnabled != nil {
+		s.WriteBool(schemas.UploadPartCopyOutput_BucketKeyEnabled, *v.BucketKeyEnabled)
+	}
+	if v.CopyPartResult != nil {
+		s.WriteStruct(schemas.UploadPartCopyOutput_CopyPartResult)
+		v.CopyPartResult.SerializeMembers(s)
+		s.CloseStruct()
+	}
+	if v.CopySourceVersionId != nil {
+		s.WriteString(schemas.UploadPartCopyOutput_CopySourceVersionId, *v.CopySourceVersionId)
+	}
+	if v.RequestCharged != "" {
+		s.WriteString(schemas.UploadPartCopyOutput_RequestCharged, string(v.RequestCharged))
+	}
+	if v.SSECustomerAlgorithm != nil {
+		s.WriteString(schemas.UploadPartCopyOutput_SSECustomerAlgorithm, *v.SSECustomerAlgorithm)
+	}
+	if v.SSECustomerKeyMD5 != nil {
+		s.WriteString(schemas.UploadPartCopyOutput_SSECustomerKeyMD5, *v.SSECustomerKeyMD5)
+	}
+	if v.SSEKMSKeyId != nil {
+		s.WriteString(schemas.UploadPartCopyOutput_SSEKMSKeyId, *v.SSEKMSKeyId)
+	}
+	if v.ServerSideEncryption != "" {
+		s.WriteString(schemas.UploadPartCopyOutput_ServerSideEncryption, string(v.ServerSideEncryption))
+	}
+	if v.VersionId != nil {
+		s.WriteString(schemas.UploadPartCopyOutput_VersionId, *v.VersionId)
+	}
+}
+func (v *UploadPartCopyOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.UploadPartCopyOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.UploadPartCopyOutput_BucketKeyEnabled:
+			v.BucketKeyEnabled = new(bool)
+			return d.ReadBool(schemas.UploadPartCopyOutput_BucketKeyEnabled, v.BucketKeyEnabled)
+		case schemas.UploadPartCopyOutput_CopyPartResult:
+			v.CopyPartResult = &types.CopyPartResult{}
+			return v.CopyPartResult.Deserialize(d)
+		case schemas.UploadPartCopyOutput_CopySourceVersionId:
+			v.CopySourceVersionId = new(string)
+			return d.ReadString(schemas.UploadPartCopyOutput_CopySourceVersionId, v.CopySourceVersionId)
+		case schemas.UploadPartCopyOutput_RequestCharged:
+			var ev string
+			if err := d.ReadString(schemas.UploadPartCopyOutput_RequestCharged, &ev); err != nil {
+				return err
+			}
+			v.RequestCharged = types.RequestCharged(ev)
+			return nil
+		case schemas.UploadPartCopyOutput_SSECustomerAlgorithm:
+			v.SSECustomerAlgorithm = new(string)
+			return d.ReadString(schemas.UploadPartCopyOutput_SSECustomerAlgorithm, v.SSECustomerAlgorithm)
+		case schemas.UploadPartCopyOutput_SSECustomerKeyMD5:
+			v.SSECustomerKeyMD5 = new(string)
+			return d.ReadString(schemas.UploadPartCopyOutput_SSECustomerKeyMD5, v.SSECustomerKeyMD5)
+		case schemas.UploadPartCopyOutput_SSEKMSKeyId:
+			v.SSEKMSKeyId = new(string)
+			return d.ReadString(schemas.UploadPartCopyOutput_SSEKMSKeyId, v.SSEKMSKeyId)
+		case schemas.UploadPartCopyOutput_ServerSideEncryption:
+			var ev string
+			if err := d.ReadString(schemas.UploadPartCopyOutput_ServerSideEncryption, &ev); err != nil {
+				return err
+			}
+			v.ServerSideEncryption = types.ServerSideEncryption(ev)
+			return nil
+		case schemas.UploadPartCopyOutput_VersionId:
+			v.VersionId = new(string)
+			return d.ReadString(schemas.UploadPartCopyOutput_VersionId, v.VersionId)
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationUploadPartCopyMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	if err := stack.Serialize.Add(&setOperationInputMiddleware{}, middleware.After); err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.UploadPartCopy, schemas.UploadPartCopyRequest, schemas.UploadPartCopyOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Serialize.Add(&awsRestxml_serializeOpUploadPartCopy{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.UploadPartCopy, schemas.UploadPartCopyRequest, schemas.UploadPartCopyOutput), output: &UploadPartCopyOutput{}}, middleware.After); err != nil {
 		return err
-	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpUploadPartCopy{}, middleware.After)
-	if err != nil {
-		return err
-	}
-	if err := addProtocolFinalizerMiddlewares(stack, options, "UploadPartCopy"); err != nil {
-		return fmt.Errorf("add protocol finalizers: %v", err)
 	}
 
-	if err = addlegacyEndpointContextSetter(stack, options); err != nil {
-		return err
-	}
-	if err = addSetLoggerMiddleware(stack, options); err != nil {
-		return err
-	}
-	if err = addClientRequestID(stack); err != nil {
-		return err
-	}
-	if err = addComputeContentLength(stack); err != nil {
-		return err
-	}
 	if err = addResolveEndpointMiddleware(stack, options); err != nil {
 		return err
 	}
 	if err = addComputePayloadSHA256(stack); err != nil {
 		return err
 	}
-	if err = addRetry(stack, options); err != nil {
-		return err
-	}
-	if err = addRawResponseToMetadata(stack); err != nil {
-		return err
-	}
-	if err = addRecordResponseTiming(stack); err != nil {
-		return err
-	}
-	if err = addSpanRetryLoop(stack, options); err != nil {
-		return err
-	}
-	if err = addClientUserAgent(stack, options); err != nil {
-		return err
-	}
-	if err = smithyhttp.AddErrorCloseResponseBodyMiddleware(stack); err != nil {
-		return err
-	}
-	if err = smithyhttp.AddCloseResponseBodyMiddleware(stack); err != nil {
-		return err
-	}
-	if err = addSetLegacyContextSigningOptionsMiddleware(stack); err != nil {
+	if err = addRecordResponseTiming(stack, options); err != nil {
 		return err
 	}
 	if err = addPutBucketContextMiddleware(stack); err != nil {
-		return err
-	}
-	if err = addTimeOffsetBuild(stack, c); err != nil {
-		return err
-	}
-	if err = addUserAgentRetryMode(stack, options); err != nil {
 		return err
 	}
 	if err = addIsExpressUserAgent(stack); err != nil {
@@ -571,13 +690,7 @@ func (c *Client) addOperationUploadPartCopyMiddlewares(stack *middleware.Stack, 
 	if err = addOpUploadPartCopyValidationMiddleware(stack); err != nil {
 		return err
 	}
-	if err = stack.Initialize.Add(newServiceMetadataMiddleware_opUploadPartCopy(options.Region), middleware.Before); err != nil {
-		return err
-	}
 	if err = addMetadataRetrieverMiddleware(stack); err != nil {
-		return err
-	}
-	if err = addRecursionDetection(stack); err != nil {
 		return err
 	}
 	if err = addUploadPartCopyUpdateEndpoint(stack, options); err != nil {
@@ -595,6 +708,9 @@ func (c *Client) addOperationUploadPartCopyMiddlewares(stack *middleware.Stack, 
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
 		return err
 	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
+		return err
+	}
 	if err = addRequestResponseLogging(stack, options); err != nil {
 		return err
 	}
@@ -604,16 +720,7 @@ func (c *Client) addOperationUploadPartCopyMiddlewares(stack *middleware.Stack, 
 	if err = addSerializeImmutableHostnameBucketMiddleware(stack, options); err != nil {
 		return err
 	}
-	if err = addSpanInitializeStart(stack); err != nil {
-		return err
-	}
-	if err = addSpanInitializeEnd(stack); err != nil {
-		return err
-	}
-	if err = addSpanBuildRequestStart(stack); err != nil {
-		return err
-	}
-	if err = addSpanBuildRequestEnd(stack); err != nil {
+	if err = addInterceptors(stack, options); err != nil {
 		return err
 	}
 	return nil
@@ -624,14 +731,6 @@ func (v *UploadPartCopyInput) bucket() (string, bool) {
 		return "", false
 	}
 	return *v.Bucket, true
-}
-
-func newServiceMetadataMiddleware_opUploadPartCopy(region string) *awsmiddleware.RegisterServiceMetadata {
-	return &awsmiddleware.RegisterServiceMetadata{
-		Region:        region,
-		ServiceID:     ServiceID,
-		OperationName: "UploadPartCopy",
-	}
 }
 
 // getUploadPartCopyBucketMember returns a pointer to string denoting a provided

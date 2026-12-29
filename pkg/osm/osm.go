@@ -202,7 +202,8 @@ func NewOSMContext(client kubernetes.Interface, spec api.Backend, namespace stri
 				// if it is not configured via env vars or shared config.
 				loadOptions = append(loadOptions, awsconfig.WithEC2IMDSRegion())
 			} else {
-				loadOptions = append(loadOptions,
+				loadOptions = append(
+					loadOptions,
 					awsconfig.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(string(keyID), string(key), "")),
 					awsconfig.WithRegion("us-east-1"),
 				)

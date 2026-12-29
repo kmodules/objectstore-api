@@ -31,7 +31,6 @@ import (
 	"cloud.google.com/go/auth/internal"
 	"cloud.google.com/go/auth/internal/transport/cert"
 	"github.com/google/s2a-go"
-	"github.com/google/s2a-go/fallback"
 	"google.golang.org/grpc/credentials"
 )
 
@@ -52,6 +51,8 @@ const (
 	mtlsMDSKey  = "/run/google-mds-mtls/client.key"
 )
 
+var errUniverseNotSupportedMTLS = errors.New("mTLS is not supported in any universe other than googleapis.com")
+
 // Type represents the type of transport used.
 type Type int
 
@@ -66,15 +67,16 @@ const (
 // transport packages in order to avoid cyclic deps. It correlates 1:1 with
 // fields on httptransport.Options and grpctransport.Options.
 type Options struct {
-	Endpoint                string
-	DefaultEndpointTemplate string
-	DefaultMTLSEndpoint     string
-	ClientCertProvider      cert.Provider
-	Client                  *http.Client
-	UniverseDomain          string
-	EnableDirectPath        bool
-	EnableDirectPathXds     bool
-	Logger                  *slog.Logger
+	Endpoint                            string
+	DefaultEndpointTemplate             string
+	DefaultMTLSEndpoint                 string
+	ClientCertProvider                  cert.Provider
+	Client                              *http.Client
+	UniverseDomain                      string
+	EnableDirectPath                    bool
+	EnableDirectPathXds                 bool
+	EnableDirectPathXdsOverInterconnect bool
+	Logger                              *slog.Logger
 }
 
 // getUniverseDomain returns the default service domain for a given Cloud
@@ -110,6 +112,10 @@ func (o *Options) defaultMTLSEndpoint() string {
 		return ""
 	}
 	return strings.Replace(o.DefaultMTLSEndpoint, universeDomainPlaceholder, o.getUniverseDomain(), 1)
+}
+
+func (o *Options) supportsNonGDUMTLS() bool {
+	return strings.Contains(o.DefaultMTLSEndpoint, universeDomainPlaceholder)
 }
 
 // mergedEndpoint merges a user-provided Endpoint of format host[:port] with the
@@ -170,18 +176,9 @@ func GetGRPCTransportCredsAndEndpoint(opts *Options) (*GRPCTransportCredentials,
 		return &GRPCTransportCredentials{defaultTransportCreds, config.endpoint, TransportTypeUnknown}, nil
 	}
 
-	var fallbackOpts *s2a.FallbackOptions
-	// In case of S2A failure, fall back to the endpoint that would've been used without S2A.
-	if fallbackHandshake, err := fallback.DefaultFallbackClientHandshakeFunc(config.endpoint); err == nil {
-		fallbackOpts = &s2a.FallbackOptions{
-			FallbackClientHandshakeFunc: fallbackHandshake,
-		}
-	}
-
 	s2aTransportCreds, err := s2a.NewClientCreds(&s2a.ClientOptions{
 		S2AAddress:     s2aAddr,
 		TransportCreds: transportCredsForS2A,
-		FallbackOpts:   fallbackOpts,
 	})
 	if err != nil {
 		// Use default if we cannot initialize S2A client transport credentials.
@@ -218,23 +215,9 @@ func GetHTTPTransportConfig(opts *Options) (cert.Provider, func(context.Context,
 		return config.clientCertSource, nil, nil
 	}
 
-	var fallbackOpts *s2a.FallbackOptions
-	// In case of S2A failure, fall back to the endpoint that would've been used without S2A.
-	if fallbackURL, err := url.Parse(config.endpoint); err == nil {
-		if fallbackDialer, fallbackServerAddr, err := fallback.DefaultFallbackDialerAndAddress(fallbackURL.Hostname()); err == nil {
-			fallbackOpts = &s2a.FallbackOptions{
-				FallbackDialer: &s2a.FallbackDialer{
-					Dialer:     fallbackDialer,
-					ServerAddr: fallbackServerAddr,
-				},
-			}
-		}
-	}
-
 	dialTLSContextFunc := s2a.NewS2ADialTLSContextFunc(&s2a.ClientOptions{
 		S2AAddress:     s2aAddr,
 		TransportCreds: transportCredsForS2A,
-		FallbackOpts:   fallbackOpts,
 	})
 	return nil, dialTLSContextFunc, nil
 }
@@ -354,6 +337,9 @@ func getEndpoint(opts *Options, clientCertSource cert.Provider) (string, error) 
 	if opts.Endpoint == "" {
 		mtlsMode := getMTLSMode()
 		if mtlsMode == mTLSModeAlways || (clientCertSource != nil && mtlsMode == mTLSModeAuto) {
+			if !opts.isUniverseDomainGDU() && !opts.supportsNonGDUMTLS() {
+				return "", errUniverseNotSupportedMTLS
+			}
 			return opts.defaultMTLSEndpoint(), nil
 		}
 		return opts.defaultEndpoint(), nil

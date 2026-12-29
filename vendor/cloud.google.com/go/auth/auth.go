@@ -98,7 +98,7 @@ type Token struct {
 	Expiry time.Time
 	// Metadata  may include, but is not limited to, the body of the token
 	// response returned by the server.
-	Metadata map[string]interface{} // TODO(codyoss): maybe make a method to flatten metadata to avoid []string for url.Values
+	Metadata map[string]any // TODO(codyoss): maybe make a method to flatten metadata to avoid []string for url.Values
 }
 
 // IsValid reports that a [Token] is non-nil, has a [Token.Value], and has not
@@ -362,9 +362,6 @@ func (c *cachedTokenProvider) tokenState() tokenState {
 // blocking call to Token should likely return the same error on the main goroutine.
 func (c *cachedTokenProvider) tokenAsync(ctx context.Context) {
 	fn := func() {
-		c.mu.Lock()
-		c.isRefreshRunning = true
-		c.mu.Unlock()
 		t, err := c.tp.Token(ctx)
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -380,6 +377,7 @@ func (c *cachedTokenProvider) tokenAsync(ctx context.Context) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.isRefreshRunning && !c.isRefreshErr {
+		c.isRefreshRunning = true
 		go fn()
 	}
 }
@@ -388,7 +386,7 @@ func (c *cachedTokenProvider) tokenBlocking(ctx context.Context) (*Token, error)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.isRefreshErr = false
-	if c.cachedToken.IsValid() || (!c.autoRefresh && !c.cachedToken.isEmpty()) {
+	if c.cachedToken.isValidWithEarlyExpiry(c.expireEarly) || (!c.autoRefresh && !c.cachedToken.isEmpty()) {
 		return c.cachedToken, nil
 	}
 	t, err := c.tp.Token(ctx)
@@ -484,7 +482,9 @@ type Options2LO struct {
 	// Audience specifies the "aud" in the JWT. Optional.
 	Audience string
 	// PrivateClaims allows specifying any custom claims for the JWT. Optional.
-	PrivateClaims map[string]interface{}
+	PrivateClaims map[string]any
+	// UniverseDomain is the default service domain for a given Cloud universe.
+	UniverseDomain string
 
 	// Client is the client to be used to make the underlying token requests.
 	// Optional.
@@ -594,7 +594,7 @@ func (tp tokenProvider2LO) Token(ctx context.Context) (*Token, error) {
 		Value: tokenRes.AccessToken,
 		Type:  tokenRes.TokenType,
 	}
-	token.Metadata = make(map[string]interface{})
+	token.Metadata = make(map[string]any)
 	json.Unmarshal(body, &token.Metadata) // no error checks for optional fields
 
 	if secs := tokenRes.ExpiresIn; secs > 0 {
@@ -606,7 +606,9 @@ func (tp tokenProvider2LO) Token(ctx context.Context) (*Token, error) {
 		if err != nil {
 			return nil, fmt.Errorf("auth: error decoding JWT token: %w", err)
 		}
-		token.Expiry = time.Unix(claimSet.Exp, 0)
+		if exp := claimSet.Expiry(); !exp.IsZero() {
+			token.Expiry = exp
+		}
 	}
 	if tp.opts.UseIDToken {
 		if tokenRes.IDToken == "" {

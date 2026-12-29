@@ -6,25 +6,29 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	awsmiddleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	smithytime "github.com/aws/smithy-go/time"
-	smithyhttp "github.com/aws/smithy-go/transport/http"
 	smithywaiter "github.com/aws/smithy-go/waiter"
 	"time"
 )
 
 // You can use this operation to determine if a bucket exists and if you have
-// permission to access it. The action returns a 200 OK if the bucket exists and
-// you have permission to access it.
+// permission to access it. The action returns a 200 OK HTTP status code if the
+// bucket exists and you have permission to access it. You can make a HeadBucket
+// call on any bucket name to any Region in the partition, and regardless of the
+// permissions on the bucket, you will receive a response header with the correct
+// bucket location so that you can then make a proper, signed request to the
+// appropriate Regional endpoint.
 //
-// If the bucket does not exist or you do not have permission to access it, the
-// HEAD request returns a generic 400 Bad Request , 403 Forbidden or 404 Not Found
-// code. A message body is not included, so you cannot determine the exception
-// beyond these HTTP response codes.
+// If the bucket doesn't exist or you don't have permission to access it, the HEAD
+// request returns a generic 400 Bad Request , 403 Forbidden , or 404 Not Found
+// HTTP status code. A message body isn't included, so you can't determine the
+// exception beyond these HTTP response codes.
 //
 // Authentication and authorization  General purpose buckets - Request to public
 // buckets that grant the s3:ListBucket permission publicly do not need to be
@@ -48,9 +52,11 @@ import (
 //     information about permissions, see [Managing access permissions to your Amazon S3 resources]in the Amazon S3 User Guide.
 //
 //   - Directory bucket permissions - You must have the s3express:CreateSession
-//     permission in the Action element of a policy. By default, the session is in
-//     the ReadWrite mode. If you want to restrict the access, you can explicitly set
-//     the s3express:SessionMode condition key to ReadOnly on the bucket.
+//     permission in the Action element of a policy. If no session mode is specified,
+//     the session will be created with the maximum allowable privilege, attempting
+//     ReadWrite first, then ReadOnly if ReadWrite is not permitted. If you want to
+//     explicitly restrict the access to be read-only, you can set the
+//     s3express:SessionMode condition key to ReadOnly on the bucket.
 //
 // For more information about example bucket policies, see [Example bucket policies for S3 Express One Zone]and [Amazon Web Services Identity and Access Management (IAM) identity-based policies for S3 Express One Zone]in the Amazon S3
 //
@@ -65,6 +71,10 @@ import (
 // requests are not supported. For more information about endpoints in Availability
 // Zones, see [Regional and Zonal endpoints for directory buckets in Availability Zones]in the Amazon S3 User Guide. For more information about endpoints in
 // Local Zones, see [Concepts for directory buckets in Local Zones]in the Amazon S3 User Guide.
+//
+// You must URL encode any signed header values that contain spaces. For example,
+// if your header value is my file.txt , containing two spaces after my , you must
+// URL encode this value to my%20%20file.txt .
 //
 // [Amazon Web Services Identity and Access Management (IAM) identity-based policies for S3 Express One Zone]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-express-security-iam-identity-policies.html
 // [Concepts for directory buckets in Local Zones]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-lzs-for-directory-buckets.html
@@ -100,10 +110,12 @@ type HeadBucketInput struct {
 	// amzn-s3-demo-bucket--usw2-az1--x-s3 ). For information about bucket naming
 	// restrictions, see [Directory bucket naming rules]in the Amazon S3 User Guide.
 	//
-	// Access points - When you use this action with an access point, you must provide
-	// the alias of the access point in place of the bucket name or specify the access
-	// point ARN. When using the access point ARN, you must direct requests to the
-	// access point hostname. The access point hostname takes the form
+	// Access points - When you use this action with an access point for general
+	// purpose buckets, you must provide the alias of the access point in place of the
+	// bucket name or specify the access point ARN. When you use this action with an
+	// access point for directory buckets, you must provide the access point name in
+	// place of the bucket name. When using the access point ARN, you must direct
+	// requests to the access point hostname. The access point hostname takes the form
 	// AccessPointName-AccountId.s3-accesspoint.Region.amazonaws.com. When using this
 	// action with an access point through the Amazon Web Services SDKs, you provide
 	// the access point ARN in place of the bucket name. For more information about
@@ -115,8 +127,7 @@ type HeadBucketInput struct {
 	// is not valid, the error code InvalidAccessPointAliasError is returned. For more
 	// information about InvalidAccessPointAliasError , see [List of Error Codes].
 	//
-	// Access points and Object Lambda access points are not supported by directory
-	// buckets.
+	// Object Lambda access points are not supported by directory buckets.
 	//
 	// S3 on Outposts - When you use this action with S3 on Outposts, you must direct
 	// requests to the S3 on Outposts hostname. The S3 on Outposts hostname takes the
@@ -141,6 +152,17 @@ type HeadBucketInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *HeadBucketInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.HeadBucketRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *HeadBucketInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.HeadBucketRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+}
 func (in *HeadBucketInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -153,6 +175,15 @@ type HeadBucketOutput struct {
 	//
 	// For directory buckets, the value of this field is false .
 	AccessPointAlias *bool
+
+	// The Amazon Resource Name (ARN) of the S3 bucket. ARNs uniquely identify Amazon
+	// Web Services resources across all of Amazon Web Services.
+	//
+	// This parameter is only supported for S3 directory buckets. For more
+	// information, see [Using tags with directory buckets].
+	//
+	// [Using tags with directory buckets]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/directory-buckets-tagging.html
+	BucketArn *string
 
 	// The name of the location where the bucket will be created.
 	//
@@ -177,71 +208,73 @@ type HeadBucketOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *HeadBucketOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.HeadBucketOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *HeadBucketOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.AccessPointAlias != nil {
+		s.WriteBool(schemas.HeadBucketOutput_AccessPointAlias, *v.AccessPointAlias)
+	}
+	if v.BucketArn != nil {
+		s.WriteString(schemas.HeadBucketOutput_BucketArn, *v.BucketArn)
+	}
+	if v.BucketLocationName != nil {
+		s.WriteString(schemas.HeadBucketOutput_BucketLocationName, *v.BucketLocationName)
+	}
+	if v.BucketLocationType != "" {
+		s.WriteString(schemas.HeadBucketOutput_BucketLocationType, string(v.BucketLocationType))
+	}
+	if v.BucketRegion != nil {
+		s.WriteString(schemas.HeadBucketOutput_BucketRegion, *v.BucketRegion)
+	}
+}
+func (v *HeadBucketOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.HeadBucketOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.HeadBucketOutput_AccessPointAlias:
+			v.AccessPointAlias = new(bool)
+			return d.ReadBool(schemas.HeadBucketOutput_AccessPointAlias, v.AccessPointAlias)
+		case schemas.HeadBucketOutput_BucketArn:
+			v.BucketArn = new(string)
+			return d.ReadString(schemas.HeadBucketOutput_BucketArn, v.BucketArn)
+		case schemas.HeadBucketOutput_BucketLocationName:
+			v.BucketLocationName = new(string)
+			return d.ReadString(schemas.HeadBucketOutput_BucketLocationName, v.BucketLocationName)
+		case schemas.HeadBucketOutput_BucketLocationType:
+			var ev string
+			if err := d.ReadString(schemas.HeadBucketOutput_BucketLocationType, &ev); err != nil {
+				return err
+			}
+			v.BucketLocationType = types.LocationType(ev)
+			return nil
+		case schemas.HeadBucketOutput_BucketRegion:
+			v.BucketRegion = new(string)
+			return d.ReadString(schemas.HeadBucketOutput_BucketRegion, v.BucketRegion)
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationHeadBucketMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	if err := stack.Serialize.Add(&setOperationInputMiddleware{}, middleware.After); err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.HeadBucket, schemas.HeadBucketRequest, schemas.HeadBucketOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Serialize.Add(&awsRestxml_serializeOpHeadBucket{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.HeadBucket, schemas.HeadBucketRequest, schemas.HeadBucketOutput), output: &HeadBucketOutput{}}, middleware.After); err != nil {
 		return err
-	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpHeadBucket{}, middleware.After)
-	if err != nil {
-		return err
-	}
-	if err := addProtocolFinalizerMiddlewares(stack, options, "HeadBucket"); err != nil {
-		return fmt.Errorf("add protocol finalizers: %v", err)
 	}
 
-	if err = addlegacyEndpointContextSetter(stack, options); err != nil {
-		return err
-	}
-	if err = addSetLoggerMiddleware(stack, options); err != nil {
-		return err
-	}
-	if err = addClientRequestID(stack); err != nil {
-		return err
-	}
-	if err = addComputeContentLength(stack); err != nil {
-		return err
-	}
 	if err = addResolveEndpointMiddleware(stack, options); err != nil {
 		return err
 	}
 	if err = addComputePayloadSHA256(stack); err != nil {
 		return err
 	}
-	if err = addRetry(stack, options); err != nil {
-		return err
-	}
-	if err = addRawResponseToMetadata(stack); err != nil {
-		return err
-	}
-	if err = addRecordResponseTiming(stack); err != nil {
-		return err
-	}
-	if err = addSpanRetryLoop(stack, options); err != nil {
-		return err
-	}
-	if err = addClientUserAgent(stack, options); err != nil {
-		return err
-	}
-	if err = smithyhttp.AddErrorCloseResponseBodyMiddleware(stack); err != nil {
-		return err
-	}
-	if err = smithyhttp.AddCloseResponseBodyMiddleware(stack); err != nil {
-		return err
-	}
-	if err = addSetLegacyContextSigningOptionsMiddleware(stack); err != nil {
+	if err = addRecordResponseTiming(stack, options); err != nil {
 		return err
 	}
 	if err = addPutBucketContextMiddleware(stack); err != nil {
-		return err
-	}
-	if err = addTimeOffsetBuild(stack, c); err != nil {
-		return err
-	}
-	if err = addUserAgentRetryMode(stack, options); err != nil {
 		return err
 	}
 	if err = addIsExpressUserAgent(stack); err != nil {
@@ -253,13 +286,7 @@ func (c *Client) addOperationHeadBucketMiddlewares(stack *middleware.Stack, opti
 	if err = addOpHeadBucketValidationMiddleware(stack); err != nil {
 		return err
 	}
-	if err = stack.Initialize.Add(newServiceMetadataMiddleware_opHeadBucket(options.Region), middleware.Before); err != nil {
-		return err
-	}
 	if err = addMetadataRetrieverMiddleware(stack); err != nil {
-		return err
-	}
-	if err = addRecursionDetection(stack); err != nil {
 		return err
 	}
 	if err = addHeadBucketUpdateEndpoint(stack, options); err != nil {
@@ -274,6 +301,12 @@ func (c *Client) addOperationHeadBucketMiddlewares(stack *middleware.Stack, opti
 	if err = disableAcceptEncodingGzip(stack); err != nil {
 		return err
 	}
+	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
+		return err
+	}
 	if err = addRequestResponseLogging(stack, options); err != nil {
 		return err
 	}
@@ -283,16 +316,7 @@ func (c *Client) addOperationHeadBucketMiddlewares(stack *middleware.Stack, opti
 	if err = addSerializeImmutableHostnameBucketMiddleware(stack, options); err != nil {
 		return err
 	}
-	if err = addSpanInitializeStart(stack); err != nil {
-		return err
-	}
-	if err = addSpanInitializeEnd(stack); err != nil {
-		return err
-	}
-	if err = addSpanBuildRequestStart(stack); err != nil {
-		return err
-	}
-	if err = addSpanBuildRequestEnd(stack); err != nil {
+	if err = addInterceptors(stack, options); err != nil {
 		return err
 	}
 	return nil
@@ -658,14 +682,6 @@ type HeadBucketAPIClient interface {
 }
 
 var _ HeadBucketAPIClient = (*Client)(nil)
-
-func newServiceMetadataMiddleware_opHeadBucket(region string) *awsmiddleware.RegisterServiceMetadata {
-	return &awsmiddleware.RegisterServiceMetadata{
-		Region:        region,
-		ServiceID:     ServiceID,
-		OperationName: "HeadBucket",
-	}
-}
 
 // getHeadBucketBucketMember returns a pointer to string denoting a provided
 // bucket member valueand a boolean indicating if the input has a modeled bucket

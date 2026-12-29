@@ -7,6 +7,7 @@ import (
 	"net/url"
 
 	"github.com/ncw/swift"
+
 	"gomodules.xyz/stow"
 )
 

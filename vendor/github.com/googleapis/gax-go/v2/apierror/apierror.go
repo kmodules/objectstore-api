@@ -36,18 +36,54 @@
 package apierror
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
-	jsonerror "github.com/googleapis/gax-go/v2/apierror/internal/proto"
 	"google.golang.org/api/googleapi"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/anypb"
 )
+
+// canonicalMap maps HTTP codes to gRPC status code equivalents.
+var canonicalMap = map[int]codes.Code{
+	http.StatusOK:                           codes.OK,
+	http.StatusBadRequest:                   codes.InvalidArgument,
+	http.StatusForbidden:                    codes.PermissionDenied,
+	http.StatusNotFound:                     codes.NotFound,
+	http.StatusConflict:                     codes.Aborted,
+	http.StatusRequestedRangeNotSatisfiable: codes.OutOfRange,
+	http.StatusTooManyRequests:              codes.ResourceExhausted,
+	http.StatusGatewayTimeout:               codes.DeadlineExceeded,
+	http.StatusNotImplemented:               codes.Unimplemented,
+	http.StatusServiceUnavailable:           codes.Unavailable,
+	http.StatusUnauthorized:                 codes.Unauthenticated,
+}
+
+// toCode maps an http code to the most correct equivalent.
+func toCode(httpCode int) codes.Code {
+	if sCode, ok := canonicalMap[httpCode]; ok {
+		return sCode
+	}
+	switch {
+	case httpCode >= 200 && httpCode < 300:
+		return codes.OK
+
+	case httpCode >= 400 && httpCode < 500:
+		return codes.FailedPrecondition
+
+	case httpCode >= 500 && httpCode < 600:
+		return codes.Internal
+	}
+	return codes.Unknown
+}
 
 // ErrDetails holds the google/rpc/error_details.proto messages.
 type ErrDetails struct {
@@ -153,7 +189,11 @@ func (e ErrDetails) String() string {
 	if e.Unknown != nil {
 		var s []string
 		for _, x := range e.Unknown {
-			s = append(s, fmt.Sprintf("%v", x))
+			if raw, ok := x.(json.RawMessage); ok {
+				s = append(s, string(raw))
+			} else {
+				s = append(s, fmt.Sprintf("%v", x))
+			}
 		}
 		d.WriteString(fmt.Sprintf("error details: name = Unknown  desc = %s\n", strings.Join(s, " ")))
 	}
@@ -204,8 +244,13 @@ func (a *APIError) Error() string {
 	var msg string
 	if a.httpErr != nil {
 		// Truncate the googleapi.Error message because it dumps the Details in
-		// an ugly way.
-		msg = fmt.Sprintf("googleapi: Error %d: %s", a.httpErr.Code, a.httpErr.Message)
+		// an ugly way. Fall back to Body when Message is empty (e.g., non-JSON
+		// HTML or plain-text error responses).
+		text := a.httpErr.Message
+		if text == "" {
+			text = a.httpErr.Body
+		}
+		msg = fmt.Sprintf("googleapi: Error %d: %s", a.httpErr.Code, text)
 	} else if a.status != nil && a.err != nil {
 		msg = a.err.Error()
 	} else if a.status != nil {
@@ -214,9 +259,25 @@ func (a *APIError) Error() string {
 	return strings.TrimSpace(fmt.Sprintf("%s\n%s", msg, a.details))
 }
 
+// Message returns the original, unformatted error message from the underlying
+// googleapi.Error or gRPC Status, without additional details or context.
+func (a *APIError) Message() string {
+	if a.httpErr != nil {
+		return a.httpErr.Message
+	} else if a.status != nil {
+		return a.status.Message()
+	}
+	return ""
+}
+
 // GRPCStatus extracts the underlying gRPC Status error.
 // This method is necessary to fulfill the interface
 // described in https://pkg.go.dev/google.golang.org/grpc/status#FromError.
+//
+// For errors that originated as an HTTP-based googleapi.Error, GRPCStatus()
+// returns a status that attempts to map from the original HTTP code to an
+// equivalent gRPC status code.  For use cases where you want to avoid this
+// behavior, error unwrapping can be used.
 func (a *APIError) GRPCStatus() *status.Status {
 	return a.status
 }
@@ -243,9 +304,9 @@ func (a *APIError) Metadata() map[string]string {
 // setDetailsFromError parses a Status error or a googleapi.Error
 // and sets status and details or httpErr and details, respectively.
 // It returns false if neither Status nor googleapi.Error can be parsed.
-// When err is a googleapi.Error, the status of the returned error will
-// be set to an Unknown error, rather than nil, since a nil code is
-// interpreted as OK in the gRPC status package.
+//
+// When err is a googleapi.Error, the status of the returned error will be
+// mapped to the closest equivalent gGRPC status code.
 func (a *APIError) setDetailsFromError(err error) bool {
 	st, isStatus := status.FromError(err)
 	var herr *googleapi.Error
@@ -258,7 +319,7 @@ func (a *APIError) setDetailsFromError(err error) bool {
 	case isHTTPErr:
 		a.httpErr = herr
 		a.details = parseHTTPDetails(herr)
-		a.status = status.New(codes.Unknown, herr.Message)
+		a.status = status.New(toCode(a.httpErr.Code), herr.Message)
 	default:
 		return false
 	}
@@ -326,27 +387,60 @@ func parseDetails(details []interface{}) ErrDetails {
 	return ed
 }
 
-// parseHTTPDetails will convert the given googleapi.Error into the protobuf
-// representation then parse the Any values that contain the error details.
+type httpErrorEnvelope struct {
+	Error *struct {
+		Details []json.RawMessage `json:"details"`
+	} `json:"error"`
+}
+
+func decodeHTTPEnvelope(body []byte) *httpErrorEnvelope {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
+		return nil
+	}
+	if trimmed[0] == '[' {
+		var arr []httpErrorEnvelope
+		if err := json.Unmarshal(trimmed, &arr); err == nil && len(arr) > 0 && arr[0].Error != nil {
+			return &arr[0]
+		}
+		return nil
+	}
+	var env httpErrorEnvelope
+	if err := json.Unmarshal(trimmed, &env); err != nil || env.Error == nil {
+		return nil
+	}
+	return &env
+}
+
+// parseHTTPDetails parses the structured error details from a googleapi.Error
+// JSON body. Each detail entry is decoded independently so that unknown
+// envelope fields (such as legacy errors[]) or unregistered @type entries do
+// not discard sibling standard details.
 //
 // This is for internal use only.
 func parseHTTPDetails(gae *googleapi.Error) ErrDetails {
-	e := &jsonerror.Error{}
-	if err := protojson.Unmarshal([]byte(gae.Body), e); err != nil {
+	env := decodeHTTPEnvelope([]byte(gae.Body))
+	if env == nil {
 		// If the error body does not conform to the error schema, ignore it
-		// altogther. See https://cloud.google.com/apis/design/errors#http_mapping.
+		// altogether. See https://cloud.google.com/apis/design/errors#http_mapping.
 		return ErrDetails{}
 	}
 
-	// Coerce the Any messages into proto.Message then parse the details.
-	details := []interface{}{}
-	for _, any := range e.GetError().GetDetails() {
-		m, err := any.UnmarshalNew()
-		if err != nil {
-			// Ignore malformed Any values.
+	unm := protojson.UnmarshalOptions{DiscardUnknown: true}
+	var details []interface{}
+	for _, raw := range env.Error.Details {
+		var anyMsg anypb.Any
+		if err := unm.Unmarshal(raw, &anyMsg); err != nil {
+			// Unregistered @type or non-Any detail: keep raw JSON in Unknown
+			// without aborting sibling standard details.
+			details = append(details, raw)
 			continue
 		}
-		details = append(details, m)
+		if m, err := anyMsg.UnmarshalNew(); err == nil {
+			details = append(details, m)
+		} else {
+			details = append(details, &anyMsg)
+		}
 	}
 
 	return parseDetails(details)

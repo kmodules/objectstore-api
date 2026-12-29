@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/ncw/swift"
 	"github.com/pkg/errors"
+
 	"gomodules.xyz/stow"
 )
 

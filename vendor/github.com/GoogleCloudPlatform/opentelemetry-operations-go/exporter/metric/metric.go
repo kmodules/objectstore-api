@@ -106,25 +106,29 @@ func newMetricExporter(o *options) (*metricExporter, error) {
 		return nil, errBlankProjectID
 	}
 
-	clientOpts := append([]option.ClientOption{option.WithGRPCDialOption(grpc.WithUserAgent(userAgent))}, o.monitoringClientOptions...)
-	ctx := o.context
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	client, err := monitoring.NewMetricClient(ctx, clientOpts...)
-	if err != nil {
-		return nil, err
-	}
+	client := o.monitoringClient
+	if client == nil {
+		clientOpts := append([]option.ClientOption{option.WithGRPCDialOption(grpc.WithUserAgent(userAgent))}, o.monitoringClientOptions...)
+		ctx := o.context
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		var err error
+		client, err = monitoring.NewMetricClient(ctx, clientOpts...)
+		if err != nil {
+			return nil, err
+		}
 
-	if o.compression == "gzip" {
-		client.CallOptions.GetMetricDescriptor = append(client.CallOptions.GetMetricDescriptor,
-			gax.WithGRPCOptions(grpc.UseCompressor(gzip.Name)))
-		client.CallOptions.CreateMetricDescriptor = append(client.CallOptions.CreateMetricDescriptor,
-			gax.WithGRPCOptions(grpc.UseCompressor(gzip.Name)))
-		client.CallOptions.CreateTimeSeries = append(client.CallOptions.CreateTimeSeries,
-			gax.WithGRPCOptions(grpc.UseCompressor(gzip.Name)))
-		client.CallOptions.CreateServiceTimeSeries = append(client.CallOptions.CreateServiceTimeSeries,
-			gax.WithGRPCOptions(grpc.UseCompressor(gzip.Name)))
+		if o.compression == "gzip" {
+			client.CallOptions.GetMetricDescriptor = append(client.CallOptions.GetMetricDescriptor,
+				gax.WithGRPCOptions(grpc.UseCompressor(gzip.Name)))
+			client.CallOptions.CreateMetricDescriptor = append(client.CallOptions.CreateMetricDescriptor,
+				gax.WithGRPCOptions(grpc.UseCompressor(gzip.Name)))
+			client.CallOptions.CreateTimeSeries = append(client.CallOptions.CreateTimeSeries,
+				gax.WithGRPCOptions(grpc.UseCompressor(gzip.Name)))
+			client.CallOptions.CreateServiceTimeSeries = append(client.CallOptions.CreateServiceTimeSeries,
+				gax.WithGRPCOptions(grpc.UseCompressor(gzip.Name)))
+		}
 	}
 
 	cache := map[key]*googlemetricpb.MetricDescriptor{}
@@ -427,12 +431,18 @@ func recordToMdpbKindType(a metricdata.Aggregation) (googlemetricpb.MetricDescri
 
 // recordToMpb converts data from records to Metric proto type for Cloud Monitoring.
 func (me *metricExporter) recordToMpb(metrics metricdata.Metrics, attributes attribute.Set, library instrumentation.Scope, extraLabels *attribute.Set) *googlemetricpb.Metric {
-	me.mdLock.RLock()
-	defer me.mdLock.RUnlock()
+	var metricType string
 	k := keyOf(metrics, library)
-	md, ok := me.mdCache[k]
-	if !ok {
-		md = me.recordToMdpb(metrics, extraLabels)
+	me.mdLock.RLock()
+	if md, ok := me.mdCache[k]; ok {
+		metricType = md.Type
+	}
+	me.mdLock.RUnlock()
+
+	if metricType == "" {
+		// Avoid calling recordToMdpb (which scans all datapoints in metrics.Data
+		// to build LabelDescriptors) when we only need the metric type string.
+		metricType = me.descToMetricType(metrics)
 	}
 
 	labels := make(map[string]string)
@@ -440,14 +450,14 @@ func (me *metricExporter) recordToMpb(metrics metricdata.Metrics, attributes att
 		iter := attr.Iter()
 		for iter.Next() {
 			kv := iter.Attribute()
-			labels[normalizeLabelKey(string(kv.Key))] = sanitizeUTF8(kv.Value.Emit())
+			labels[normalizeLabelKey(string(kv.Key))] = sanitizeUTF8(kv.Value.String())
 		}
 	}
 	addAttributes(extraLabels)
 	addAttributes(&attributes)
 
 	return &googlemetricpb.Metric{
-		Type:   md.Type,
+		Type:   metricType,
 		Labels: labels,
 	}
 }
@@ -591,10 +601,11 @@ func gaugeToTimeSeries[N int64 | float64](point metricdata.DataPoint[N], metrics
 		return nil, err
 	}
 	return &monitoringpb.TimeSeries{
-		Resource:   mr,
-		Unit:       string(metrics.Unit),
-		MetricKind: googlemetricpb.MetricDescriptor_GAUGE,
-		ValueType:  valueType,
+		Resource:    mr,
+		Unit:        metrics.Unit,
+		Description: metrics.Description,
+		MetricKind:  googlemetricpb.MetricDescriptor_GAUGE,
+		ValueType:   valueType,
 		Points: []*monitoringpb.Point{{
 			Interval: &monitoringpb.TimeInterval{
 				EndTime: timestamp,
@@ -611,10 +622,11 @@ func sumToTimeSeries[N int64 | float64](point metricdata.DataPoint[N], metrics m
 	}
 	value, valueType := numberDataPointToValue[N](point)
 	return &monitoringpb.TimeSeries{
-		Resource:   mr,
-		Unit:       string(metrics.Unit),
-		MetricKind: googlemetricpb.MetricDescriptor_CUMULATIVE,
-		ValueType:  valueType,
+		Resource:    mr,
+		Unit:        metrics.Unit,
+		Description: metrics.Description,
+		MetricKind:  googlemetricpb.MetricDescriptor_CUMULATIVE,
+		ValueType:   valueType,
 		Points: []*monitoringpb.Point{{
 			Interval: interval,
 			Value:    value,
@@ -635,10 +647,11 @@ func histogramToTimeSeries[N int64 | float64](point metricdata.HistogramDataPoin
 		setSumOfSquaredDeviation(point, distributionValue)
 	}
 	return &monitoringpb.TimeSeries{
-		Resource:   mr,
-		Unit:       string(metrics.Unit),
-		MetricKind: googlemetricpb.MetricDescriptor_CUMULATIVE,
-		ValueType:  googlemetricpb.MetricDescriptor_DISTRIBUTION,
+		Resource:    mr,
+		Unit:        metrics.Unit,
+		Description: metrics.Description,
+		MetricKind:  googlemetricpb.MetricDescriptor_CUMULATIVE,
+		ValueType:   googlemetricpb.MetricDescriptor_DISTRIBUTION,
 		Points: []*monitoringpb.Point{{
 			Interval: interval,
 			Value: &monitoringpb.TypedValue{
@@ -658,10 +671,11 @@ func expHistogramToTimeSeries[N int64 | float64](point metricdata.ExponentialHis
 	distributionValue := expHistToDistribution(point, projectID)
 	// TODO: Implement "setSumOfSquaredDeviationExpHist" for parameter "enableSOSD" functionality.
 	return &monitoringpb.TimeSeries{
-		Resource:   mr,
-		Unit:       string(metrics.Unit),
-		MetricKind: googlemetricpb.MetricDescriptor_CUMULATIVE,
-		ValueType:  googlemetricpb.MetricDescriptor_DISTRIBUTION,
+		Resource:    mr,
+		Unit:        metrics.Unit,
+		Description: metrics.Description,
+		MetricKind:  googlemetricpb.MetricDescriptor_CUMULATIVE,
+		ValueType:   googlemetricpb.MetricDescriptor_DISTRIBUTION,
 		Points: []*monitoringpb.Point{{
 			Interval: interval,
 			Value: &monitoringpb.TypedValue{
@@ -809,7 +823,7 @@ func toDistributionExemplar[N int64 | float64](Exemplars []metricdata.Exemplar[N
 func attributesToLabels(attrs []attribute.KeyValue) map[string]string {
 	labels := make(map[string]string, len(attrs))
 	for _, attr := range attrs {
-		labels[normalizeLabelKey(string(attr.Key))] = sanitizeUTF8(attr.Value.Emit())
+		labels[normalizeLabelKey(string(attr.Key))] = sanitizeUTF8(attr.Value.String())
 	}
 	return labels
 }

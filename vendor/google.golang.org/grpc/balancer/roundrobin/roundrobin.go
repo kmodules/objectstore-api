@@ -26,9 +26,10 @@ import (
 
 	"google.golang.org/grpc/balancer"
 	"google.golang.org/grpc/balancer/endpointsharding"
-	"google.golang.org/grpc/balancer/pickfirst/pickfirstleaf"
+	"google.golang.org/grpc/balancer/pickfirst"
 	"google.golang.org/grpc/grpclog"
 	internalgrpclog "google.golang.org/grpc/internal/grpclog"
+	"google.golang.org/grpc/internal/pretty"
 )
 
 // Name is the name of round_robin balancer.
@@ -47,13 +48,15 @@ func (bb builder) Name() string {
 }
 
 func (bb builder) Build(cc balancer.ClientConn, opts balancer.BuildOptions) balancer.Balancer {
-	childBuilder := balancer.Get(pickfirstleaf.Name).Build
+	childBuilder := balancer.Get(pickfirst.Name).Build
 	bal := &rrBalancer{
 		cc:       cc,
 		Balancer: endpointsharding.NewBalancer(cc, opts, childBuilder, endpointsharding.Options{}),
 	}
 	bal.logger = internalgrpclog.NewPrefixLogger(logger, fmt.Sprintf("[%p] ", bal))
-	bal.logger.Infof("Created")
+	if bal.logger.V(2) {
+		bal.logger.Infof("Created")
+	}
 	return bal
 }
 
@@ -64,16 +67,26 @@ type rrBalancer struct {
 }
 
 func (b *rrBalancer) UpdateClientConnState(ccs balancer.ClientConnState) error {
+	if b.logger.V(2) {
+		b.logger.Infof("Received new resolver state: %s", pretty.ToJSON(ccs.ResolverState))
+	}
 	return b.Balancer.UpdateClientConnState(balancer.ClientConnState{
 		// Enable the health listener in pickfirst children for client side health
 		// checks and outlier detection, if configured.
-		ResolverState: pickfirstleaf.EnableHealthListener(ccs.ResolverState),
+		ResolverState: pickfirst.EnableHealthListener(ccs.ResolverState),
 	})
 }
 
-func (b *rrBalancer) ExitIdle() {
-	// Should always be ok, as child is endpoint sharding.
-	if ei, ok := b.Balancer.(balancer.ExitIdler); ok {
-		ei.ExitIdle()
+func (b *rrBalancer) ResolverError(err error) {
+	if b.logger.V(2) {
+		b.logger.Infof("Received resolver error: %v", err)
 	}
+	b.Balancer.ResolverError(err)
+}
+
+func (b *rrBalancer) Close() {
+	if b.logger.V(2) {
+		b.logger.Infof("Shutdown")
+	}
+	b.Balancer.Close()
 }

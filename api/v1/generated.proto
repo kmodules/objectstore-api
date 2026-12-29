@@ -69,7 +69,7 @@ message GCSSpec {
 }
 
 message LocalSpec {
-  optional k8s.io.api.core.v1.VolumeSource volumeSource = 1;
+  optional .k8s.io.api.core.v1.VolumeSource volumeSource = 1;
 
   optional string mountPath = 2;
 
